@@ -87,17 +87,10 @@ app.get('/api/health', async (req, res) => {
     return res.json({ ...payload, database: 'connected' });
   } catch (err) {
     console.error('Health check DB falhou:', err);
-    // Mensagem sanitizada sem vazar credenciais/URLs para diagnóstico rápido
-    const safeMsg = String(err?.message || '')
-      .replace(/postgres(ql)?:\/\/[^\s"'`]+/gi, 'postgresql://***')
-      .slice(0, 350);
     return res.status(503).json({
       ...payload,
       status: 'degraded',
       database: 'unreachable',
-      errorCode: err?.code || null,
-      errorName: err?.name || null,
-      diagnostic: safeMsg,
       error: 'Banco de dados temporariamente indisponível.'
     });
   }
