@@ -33,11 +33,22 @@ export class CalendarSyncService {
     try {
       let keys = null;
       if (process.env.GOOGLE_SERVICE_ACCOUNT_KEY) {
+        let rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY.trim();
+        // Remove aspas simples/duplas externas se colado direto do Export .env do Render
+        if (
+          (rawKey.startsWith("'") && rawKey.endsWith("'")) ||
+          (rawKey.startsWith('"') && rawKey.endsWith('"'))
+        ) {
+          rawKey = rawKey.slice(1, -1).trim();
+        }
         try {
-          keys = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_KEY);
+          keys = JSON.parse(rawKey);
         } catch {
-          const decoded = Buffer.from(process.env.GOOGLE_SERVICE_ACCOUNT_KEY, 'base64').toString('utf8');
+          const decoded = Buffer.from(rawKey, 'base64').toString('utf8');
           keys = JSON.parse(decoded);
+        }
+        if (keys?.private_key && typeof keys.private_key === 'string') {
+          keys.private_key = keys.private_key.replace(/\\n/g, '\n');
         }
       } else if (this.keyFilePath && fs.existsSync(this.keyFilePath)) {
         keys = JSON.parse(fs.readFileSync(this.keyFilePath, 'utf8'));
