@@ -15,12 +15,32 @@ if (fs.existsSync(envPath)) {
 }
 
 const rawUrl = (process.env.DATABASE_URL || '').trim();
+const isVercel = Boolean(process.env.VERCEL);
 const isPostgres = rawUrl.startsWith('postgres://') || rawUrl.startsWith('postgresql://');
-const targetProvider = isPostgres ? 'postgresql' : 'sqlite';
+const targetProvider = isPostgres || isVercel ? 'postgresql' : 'sqlite';
 
 if (fs.existsSync(schemaPath)) {
   let schemaContent = fs.readFileSync(schemaPath, 'utf-8');
   let modified = false;
+
+  // Em ambientes Vercel Serverless, garantir binaryTargets para RHEL OpenSSL 3.0.x
+  const targetGenerator = isVercel
+    ? `generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}`
+    : `generator client {
+  provider = "prisma-client-js"
+}`;
+
+  const generatorRegex = /generator client \{[\s\S]*?\}/;
+  if (generatorRegex.test(schemaContent)) {
+    const currentGen = schemaContent.match(generatorRegex)[0];
+    if (currentGen !== targetGenerator) {
+      schemaContent = schemaContent.replace(generatorRegex, targetGenerator);
+      modified = true;
+    }
+  }
 
   if (targetProvider === 'sqlite') {
     const sqliteDatasource = `datasource db {
@@ -60,6 +80,6 @@ if (fs.existsSync(schemaPath)) {
 
   if (modified) {
     fs.writeFileSync(schemaPath, schemaContent, 'utf-8');
-    console.log(`[prepareSchema] Prisma schema configurado para provider: ${targetProvider}`);
+    console.log(`[prepareSchema] Prisma schema configurado para provider: ${targetProvider}${isVercel ? ' (Vercel Serverless)' : ''}`);
   }
 }

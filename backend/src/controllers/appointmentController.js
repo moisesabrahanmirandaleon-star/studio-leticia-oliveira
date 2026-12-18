@@ -1,4 +1,4 @@
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 import { validateSlotAvailability } from '../services/availabilityService.js';
 import { whatsappService } from '../services/whatsappService.js';
 import { calendarSyncService } from '../services/calendarSyncService.js';
@@ -14,6 +14,13 @@ export function streamAppointments(req, res) {
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
+
+  // Em Vercel Serverless não manter conexão SSE aberta indefinidamente; o painel já possui polling a cada 12s + Push
+  if (process.env.VERCEL) {
+    res.write(`data: ${JSON.stringify({ type: 'CONNECTED', mode: 'serverless', timestamp: Date.now() })}\n\n`);
+    res.end();
+    return;
+  }
 
   sseClients.add(res);
 
@@ -227,6 +234,9 @@ export async function createAppointment(req, res) {
     });
   } catch (error) {
     console.error('Erro ao criar agendamento:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Servidor de banco de dados temporariamente indisponível. Tente novamente em instantes.' });
+    }
     return res.status(500).json({ error: 'Erro ao processar agendamento.' });
   }
 }
@@ -269,6 +279,9 @@ export async function listAppointments(req, res) {
     return res.json(appointments);
   } catch (error) {
     console.error('Erro ao listar agendamentos:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Banco de dados temporariamente indisponível.' });
+    }
     return res.status(500).json({ error: 'Erro ao listar agendamentos.' });
   }
 }

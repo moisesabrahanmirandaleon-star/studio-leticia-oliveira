@@ -1,29 +1,200 @@
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api';
+const PRIMARY_API_BASE = (import.meta.env.VITE_API_BASE || 'http://localhost:5000/api').replace(/\/+$/, '');
+const FALLBACK_API_BASE = (import.meta.env.VITE_API_FALLBACK || '').trim().replace(/\/+$/, '');
 
-async function request(endpoint, options = {}) {
-  const headers = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {})
-  };
+let activeApiBase = PRIMARY_API_BASE;
+let wakeUpPromise = null;
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers
-  });
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const RETRY_DELAYS_MS = [1500, 3000, 5000];
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, data = null, isNetworkError = false, isTimeout = false, isUnavailable = false, isAuthError = false } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+    this.isNetworkError = isNetworkError;
+    this.isTimeout = isTimeout;
+    this.isUnavailable = isUnavailable;
+    this.isAuthError = isAuthError;
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getFriendlyNetworkMessage() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'Sem conexão com a internet. Verifique seu Wi-Fi ou 4G e tente novamente.';
+  }
+  return 'Não foi possível conectar ao servidor no momento. Ele pode estar iniciando ou passando por uma instabilidade temporária. Tente novamente em instantes.';
+}
+
+function getFriendlyStatusMessage(status, serverMessage) {
+  if (serverMessage) return serverMessage;
+  if (status === 502 || status === 503 || status === 504) {
+    return 'O servidor está temporariamente indisponível ou iniciando. Aguarde alguns instantes e tente novamente.';
+  }
+  if (status === 429) {
+    return 'Muitas tentativas em seguida. Aguarde alguns segundos e tente novamente.';
+  }
+  return 'Erro na requisição com o servidor.';
+}
+
+async function fetchWithTimeout(url, fetchOptions, timeoutMs) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...fetchOptions,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function executeAgainstBase(baseUrl, endpoint, fetchOptions, timeoutMs) {
+  let response;
+  try {
+    response = await fetchWithTimeout(`${baseUrl}${endpoint}`, fetchOptions, timeoutMs);
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError(
+        'O servidor demorou muito para responder. Ele pode estar acordando — tente novamente em alguns segundos.',
+        { status: 0, isTimeout: true, isUnavailable: true }
+      );
+    }
+
+    throw new ApiError(getFriendlyNetworkMessage(), {
+      status: 0,
+      isNetworkError: true,
+      isUnavailable: true
+    });
+  }
 
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(data.error || 'Erro na requisição com o servidor.');
+    const status = response.status;
+    const isUnavailable = RETRYABLE_STATUSES.has(status);
+    const isAuthError = status === 401 || status === 403;
+    const message = getFriendlyStatusMessage(status, data?.error);
+
+    throw new ApiError(message, {
+      status,
+      data,
+      isUnavailable,
+      isAuthError
+    });
   }
 
   return data;
 }
 
+async function request(endpoint, options = {}) {
+  const {
+    retries,
+    timeoutMs = 18000,
+    retryOnTimeout,
+    onRetry,
+    headers: customHeaders,
+    ...fetchRest
+  } = options;
+
+  const method = (fetchRest.method || 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD' || endpoint === '/auth/login';
+  const maxRetries = typeof retries === 'number' ? retries : isIdempotent ? 2 : 1;
+  const allowTimeoutRetry = typeof retryOnTimeout === 'boolean' ? retryOnTimeout : isIdempotent;
+
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(customHeaders || {})
+  };
+
+  const fetchOptions = {
+    ...fetchRest,
+    method,
+    headers
+  };
+
+  const basesToTry = FALLBACK_API_BASE && FALLBACK_API_BASE !== activeApiBase
+    ? [activeApiBase, FALLBACK_API_BASE]
+    : [activeApiBase];
+
+  let lastError = null;
+  const totalAttempts = maxRetries + 1;
+
+  for (let attempt = 1; attempt <= totalAttempts; attempt++) {
+    for (const baseUrl of basesToTry) {
+      try {
+        const result = await executeAgainstBase(baseUrl, endpoint, fetchOptions, timeoutMs);
+        activeApiBase = baseUrl;
+        return result;
+      } catch (err) {
+        lastError = err;
+        // Só tenta o fallback se o erro for indisponibilidade/rede/timeout
+        if (!err.isUnavailable && !err.isNetworkError && !err.isTimeout) {
+          throw err;
+        }
+      }
+    }
+
+    const canRetry =
+      attempt < totalAttempts &&
+      lastError &&
+      (lastError.isNetworkError ||
+        RETRYABLE_STATUSES.has(lastError.status) ||
+        (allowTimeoutRetry && lastError.isTimeout)) &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false);
+
+    if (!canRetry) {
+      throw lastError;
+    }
+
+    const delayMs = RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)];
+    if (typeof onRetry === 'function') {
+      try {
+        onRetry({
+          attempt: attempt + 1,
+          maxAttempts: totalAttempts,
+          delayMs,
+          error: lastError
+        });
+      } catch {}
+    }
+    await sleep(delayMs);
+  }
+
+  throw lastError || new ApiError(getFriendlyNetworkMessage(), { isNetworkError: true, isUnavailable: true });
+}
+
 export const api = {
+  getBaseUrl: () => activeApiBase,
+
+  // Saúde e Wake-up do servidor
+  checkHealth: ({ checkDb = false, timeoutMs = 10000, retries = 0 } = {}) =>
+    request(`/health${checkDb ? '?db=true' : ''}`, { timeoutMs, retries }),
+
+  wakeUp: () => {
+    if (!wakeUpPromise) {
+      wakeUpPromise = request('/health?db=true', { timeoutMs: 12000, retries: 1 })
+        .then((res) => ({ ok: true, data: res }))
+        .catch((err) => ({ ok: false, error: err }))
+        .finally(() => {
+          setTimeout(() => {
+            wakeUpPromise = null;
+          }, 15000);
+        });
+    }
+    return wakeUpPromise;
+  },
+
   // Serviços
-  getServices: (includeInactive = false) =>
-    request(`/services${includeInactive ? '?includeInactive=true' : ''}`),
+  getServices: (includeInactive = false, opts = {}) =>
+    request(`/services${includeInactive ? '?includeInactive=true' : ''}`, opts),
   createService: (data, token) =>
     request('/services', {
       method: 'POST',
@@ -43,7 +214,7 @@ export const api = {
     }),
 
   // Estilistas e Configurações do Studio
-  getStylists: () => request('/stylists'),
+  getStylists: (opts = {}) => request('/stylists', opts),
   getStylistById: (id) => request(`/stylists/${id}`),
   updateStylistProfile: (id, data, token) =>
     request(`/stylists/${id}`, {
@@ -53,8 +224,8 @@ export const api = {
     }),
 
   // Portfólio / Galeria
-  getPortfolio: (category) =>
-    request(`/stylists/portfolio${category ? `?category=${encodeURIComponent(category)}` : ''}`),
+  getPortfolio: (category, opts = {}) =>
+    request(`/stylists/portfolio${category ? `?category=${encodeURIComponent(category)}` : ''}`, opts),
   createPortfolioItem: (data, token) =>
     request('/stylists/portfolio', {
       method: 'POST',
@@ -78,7 +249,8 @@ export const api = {
     request('/upload', {
       method: 'POST',
       body: JSON.stringify({ image, filename }),
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      timeoutMs: 30000
     }),
 
   // Disponibilidade e Escala Mensal
@@ -119,9 +291,10 @@ export const api = {
     }),
   checkBonusStatus: (phone) =>
     request(`/bonus/status?phone=${encodeURIComponent(phone)}`),
-  getAdminBonusCampaigns: (token) =>
+  getAdminBonusCampaigns: (token, opts = {}) =>
     request('/bonus/admin/campaigns', {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      ...opts
     }),
   createBonusCampaign: (data, token) =>
     request('/bonus/campaign', {
@@ -140,10 +313,11 @@ export const api = {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` }
     }),
-  getBonusApplications: (filters = {}, token) => {
+  getBonusApplications: (filters = {}, token, opts = {}) => {
     const params = new URLSearchParams(filters).toString();
     return request(`/bonus/admin/applications${params ? `?${params}` : ''}`, {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      ...opts
     });
   },
   updateBonusApplicationStatus: (id, data, token) =>
@@ -167,12 +341,14 @@ export const api = {
   createAppointment: (data) =>
     request('/appointments', {
       method: 'POST',
-      body: JSON.stringify(data)
+      body: JSON.stringify(data),
+      timeoutMs: 25000
     }),
-  getAppointments: (filters = {}, token) => {
+  getAppointments: (filters = {}, token, opts = {}) => {
     const params = new URLSearchParams(filters).toString();
     return request(`/appointments${params ? `?${params}` : ''}`, {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      ...opts
     });
   },
   updateAppointmentStatus: (id, status, token) =>
@@ -194,28 +370,40 @@ export const api = {
     }),
 
   // Autenticação
-  login: (email, password) =>
+  login: (email, password, opts = {}) =>
     request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({
+        email: String(email || '').trim().toLowerCase(),
+        password
+      }),
+      retries: 3,
+      timeoutMs: 20000,
+      retryOnTimeout: true,
+      ...opts
     }),
-  getMe: (token) =>
+  getMe: (token, opts = {}) =>
     request('/auth/me', {
-      headers: { Authorization: `Bearer ${token}` }
+      headers: { Authorization: `Bearer ${token}` },
+      retries: 2,
+      timeoutMs: 15000,
+      ...opts
     }),
 
   // Notificações Push & Tempo Real
   getVapidPublicKey: () =>
-    request('/notifications/vapid-public-key'),
+    request('/notifications/vapid-public-key', { retries: 1 }),
   subscribeToPush: (subscription) =>
     request('/notifications/subscribe', {
       method: 'POST',
-      body: JSON.stringify({ subscription })
+      body: JSON.stringify({ subscription }),
+      retries: 1
     }),
   testPushNotification: () =>
     request('/notifications/test', {
-      method: 'POST'
+      method: 'POST',
+      retries: 0
     }),
   getAppointmentStreamUrl: (token) =>
-    `${API_BASE}/appointments/stream?token=${encodeURIComponent(token || '')}`
+    `${activeApiBase}/appointments/stream?token=${encodeURIComponent(token || '')}`
 };

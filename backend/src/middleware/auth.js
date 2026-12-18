@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'studio_beleza_super_secret_jwt_key_2026';
 
@@ -11,8 +11,14 @@ export async function authenticateToken(req, res, next) {
     return res.status(401).json({ error: 'Token de autenticação não fornecido.' });
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    decoded = jwt.verify(token, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Token inválido ou expirado.' });
+  }
+
+  try {
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
       include: { stylist: true }
@@ -25,7 +31,13 @@ export async function authenticateToken(req, res, next) {
     req.user = user;
     next();
   } catch (error) {
-    return res.status(403).json({ error: 'Token inválido ou expirado.' });
+    console.error('Erro ao validar usuário no banco de dados:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        error: 'Banco de dados temporariamente indisponível. Tente novamente em instantes.'
+      });
+    }
+    return res.status(500).json({ error: 'Erro interno ao validar sessão.' });
   }
 }
 

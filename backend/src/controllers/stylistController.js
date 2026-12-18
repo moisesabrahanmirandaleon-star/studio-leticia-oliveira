@@ -1,4 +1,4 @@
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 import { normalizeToBrazilianWhatsapp } from '../utils/phoneUtils.js';
 
 export async function listStylists(req, res) {
@@ -16,6 +16,9 @@ export async function listStylists(req, res) {
     return res.json(stylists);
   } catch (error) {
     console.error('Erro ao listar profissionais:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Banco de dados temporariamente indisponível.' });
+    }
     return res.status(500).json({ error: 'Erro ao listar profissionais.' });
   }
 }
@@ -134,6 +137,9 @@ export async function listPortfolio(req, res) {
 
     return res.json(items);
   } catch (error) {
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Banco de dados temporariamente indisponível.' });
+    }
     return res.status(500).json({ error: 'Erro ao carregar portfólio.' });
   }
 }

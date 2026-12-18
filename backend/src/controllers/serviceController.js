@@ -1,4 +1,4 @@
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 
 export async function listServices(req, res) {
   try {
@@ -13,6 +13,9 @@ export async function listServices(req, res) {
     return res.json(services);
   } catch (error) {
     console.error('Erro ao listar serviços:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Banco de dados temporariamente indisponível.' });
+    }
     return res.status(500).json({ error: 'Erro ao listar serviços.' });
   }
 }

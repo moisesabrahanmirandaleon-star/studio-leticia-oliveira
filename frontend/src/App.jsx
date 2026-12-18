@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { AuthProvider } from './contexts/AuthContext';
 import { Navbar } from './components/Navbar';
 import { Hero } from './components/Hero';
@@ -11,13 +11,47 @@ import { BookingModal } from './components/BookingModal';
 import { AdminPanel } from './components/Admin/AdminPanel';
 import { InstallPwaModal } from './components/InstallPwaModal';
 import { api } from './services/api';
-import { MessageCircle, Calendar, Download } from 'lucide-react';
+import { MessageCircle, Calendar, Download, RefreshCw, AlertCircle } from 'lucide-react';
+
+const PUBLIC_CACHE_KEY = 'studio_public_cache_v1';
+
+function readPublicCache() {
+  try {
+    const raw = localStorage.getItem(PUBLIC_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePublicCache(data) {
+  try {
+    // Evita exceder cota do localStorage removendo data URLs base64 grandes do cache local
+    const sanitizeUrl = (url) => (typeof url === 'string' && url.startsWith('data:') && url.length > 50000 ? '' : url);
+    const payload = {
+      services: Array.isArray(data.services) ? data.services : [],
+      stylists: Array.isArray(data.stylists)
+        ? data.stylists.map((s) => ({ ...s, photoUrl: sanitizeUrl(s.photoUrl) }))
+        : [],
+      portfolioItems: Array.isArray(data.portfolioItems)
+        ? data.portfolioItems
+            .filter((item) => !String(item.imageUrl || '').startsWith('data:') || String(item.imageUrl).length <= 50000)
+            .slice(0, 24)
+        : [],
+      updatedAt: Date.now()
+    };
+    localStorage.setItem(PUBLIC_CACHE_KEY, JSON.stringify(payload));
+  } catch {}
+}
 
 export default function App() {
-  const [services, setServices] = useState([]);
-  const [stylists, setStylists] = useState([]);
-  const [portfolioItems, setPortfolioItems] = useState([]);
+  const [services, setServices] = useState(() => readPublicCache()?.services || []);
+  const [stylists, setStylists] = useState(() => readPublicCache()?.stylists || []);
+  const [portfolioItems, setPortfolioItems] = useState(() => readPublicCache()?.portfolioItems || []);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   // Modais de Clientes
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
@@ -50,22 +84,59 @@ export default function App() {
     return isAdminPath(window.location.pathname, window.location.hash) ? 'admin' : 'client';
   });
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
     try {
-      const [servicesData, stylistsData, portfolioData] = await Promise.all([
+      const [servicesRes, stylistsRes, portfolioRes] = await Promise.allSettled([
         api.getServices(),
         api.getStylists(),
         api.getPortfolio()
       ]);
-      setServices(servicesData);
-      setStylists(stylistsData);
-      setPortfolioItems(portfolioData);
-    } catch (err) {
-      console.error('Erro ao carregar dados do estúdio:', err);
+
+      let nextServices = null;
+      let nextStylists = null;
+      let nextPortfolio = null;
+
+      if (servicesRes.status === 'fulfilled' && Array.isArray(servicesRes.value)) {
+        nextServices = servicesRes.value;
+        setServices(nextServices);
+      }
+      if (stylistsRes.status === 'fulfilled' && Array.isArray(stylistsRes.value)) {
+        nextStylists = stylistsRes.value;
+        setStylists(nextStylists);
+      }
+      if (portfolioRes.status === 'fulfilled' && Array.isArray(portfolioRes.value)) {
+        nextPortfolio = portfolioRes.value;
+        setPortfolioItems(nextPortfolio);
+      }
+
+      if (nextServices || nextStylists || nextPortfolio) {
+        const currentCache = readPublicCache() || {};
+        writePublicCache({
+          services: nextServices ?? currentCache.services ?? [],
+          stylists: nextStylists ?? currentCache.stylists ?? [],
+          portfolioItems: nextPortfolio ?? currentCache.portfolioItems ?? []
+        });
+      }
+
+      const allFailed =
+        servicesRes.status === 'rejected' &&
+        stylistsRes.status === 'rejected' &&
+        portfolioRes.status === 'rejected';
+
+      if (allFailed) {
+        const firstErr = servicesRes.reason || stylistsRes.reason || portfolioRes.reason;
+        console.error('Erro ao carregar dados do estúdio:', firstErr);
+        setLoadError(
+          firstErr?.message ||
+            'Não foi possível conectar ao servidor no momento. Tente novamente em instantes.'
+        );
+      }
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -112,13 +183,19 @@ export default function App() {
       setBookingModalOpen(true);
     }
 
+    const handleOnline = () => {
+      loadData();
+    };
+    window.addEventListener('online', handleOnline);
+
     return () => {
       window.removeEventListener('hashchange', syncRoute);
       window.removeEventListener('popstate', syncRoute);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('online', handleOnline);
     };
-  }, []);
+  }, [loadData]);
 
   const navigateTo = (view) => {
     setCurrentView(view);
@@ -156,6 +233,27 @@ export default function App() {
             onOpenInstall={!isInstalled ? () => setInstallModalOpen(true) : null}
           />
 
+          {/* Banner discreto caso o servidor esteja iniciando ou instável */}
+          {loadError && (
+            <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+              <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                <div className="flex items-center gap-2 font-medium">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>{loadError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadData}
+                  disabled={loading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-bold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  <span>{loading ? 'Reconectando...' : 'Tentar novamente'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Conteúdo Principal */}
           <main className="flex-1">
             <Hero onOpenBooking={() => handleOpenBooking(null)} stylist={stylists[0]} />
@@ -165,6 +263,9 @@ export default function App() {
 
             <ServicesSection
               services={services}
+              loading={loading && services.length === 0}
+              loadError={loadError}
+              onRetry={loadData}
               onSelectService={(service) => handleOpenBooking(service)}
             />
 

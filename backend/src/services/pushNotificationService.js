@@ -1,11 +1,14 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import webpush from 'web-push';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const subscriptionsFile = path.resolve(__dirname, '../../uploads/push_subscriptions.json');
+const subscriptionsFile = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'studio-push-subscriptions.json')
+  : path.resolve(__dirname, '../../uploads/push_subscriptions.json');
 
 const DEFAULT_VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || 'BM3owUH5wHWwD29m_usLPAp-XgartNCeNnZYDkVSZUSQXjjbi37Wkd4czijuZKYY8WLJMTznPdj_NG8CXvqNh9M';
 const DEFAULT_VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || 'mFwhRzhJfmQig-i0_3DmUxazLcOHC9wPU2l8DHSkWNM';

@@ -1,10 +1,19 @@
 {
-  "installCommand": "npm --prefix frontend install --include=dev",
-  "buildCommand": "npm --prefix frontend run build",
+  "installCommand": "npm --prefix frontend install --include=dev && npm --prefix backend install",
+  "buildCommand": "npm --prefix backend run db:generate && npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "backend/node_modules/.prisma/client/**"
+    }
+  },
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/(.*)",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/((?!api(?:/|$)).*)",
       "destination": "/index.html"
     }
   ]

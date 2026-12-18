@@ -1,4 +1,4 @@
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 import { pushNotificationService } from '../services/pushNotificationService.js';
 import { broadcastSSE } from './appointmentController.js';
 import {
@@ -60,6 +60,9 @@ export async function listActiveCampaigns(req, res) {
     return res.json(validCampaigns);
   } catch (error) {
     console.error('Erro ao listar campanhas de bônus ativas:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({ error: 'Banco de dados temporariamente indisponível.' });
+    }
     return res.status(500).json({ error: 'Erro ao carregar promoções e bônus.' });
   }
 }

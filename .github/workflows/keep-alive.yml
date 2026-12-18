@@ -1,0 +1,40 @@
+name: Keep Backend & Database Alive
+
+on:
+  schedule:
+    # Mantém o backend no Render aquecido (evita hibernação após 15 min)
+    # e envia 1 check/hora com ?db=true para evitar pausa automática do Supabase Free
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping backend health endpoint
+        env:
+          HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL || 'https://studio-leticia-backend.onrender.com/api/health' }}
+        run: |
+          MINUTE=$(date -u +%M)
+          TARGET_URL="$HEALTH_URL"
+          if [ "$((10#$MINUTE))" -lt 10 ]; then
+            TARGET_URL="${HEALTH_URL}?db=true"
+          fi
+
+          echo "Pinging $TARGET_URL at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          HTTP_CODE=$(curl -sS -o /tmp/health_body.txt -w "%{http_code}" --max-time 60 "$TARGET_URL" || echo "000")
+          echo "HTTP Status: $HTTP_CODE"
+          cat /tmp/health_body.txt || true
+          echo ""
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::warning::Backend returned HTTP $HTTP_CODE (may be waking up or experiencing platform outage)"
+          fi

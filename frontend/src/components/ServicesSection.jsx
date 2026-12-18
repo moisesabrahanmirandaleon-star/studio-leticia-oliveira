@@ -1,7 +1,7 @@
 import React from 'react';
-import { Clock, ChevronRight, Check } from 'lucide-react';
+import { Clock, ChevronRight, RefreshCw, AlertCircle } from 'lucide-react';
 
-export function ServicesSection({ services, onSelectService }) {
+export function ServicesSection({ services, loading = false, loadError = '', onRetry, onSelectService }) {
   const getBadge = (name) => {
     const lower = name.toLowerCase();
     if (lower.includes('pacote')) return { text: 'Economize R$ 45', color: 'bg-emerald-100 text-emerald-800 border-emerald-200 font-bold' };
@@ -31,6 +31,55 @@ export function ServicesSection({ services, onSelectService }) {
         </div>
 
         {/* Services Grid */}
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {[1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-3xl p-6 sm:p-7 border border-[#EBDCD5] bg-[#FAF6F4]/60 animate-pulse space-y-4"
+              >
+                <div className="h-5 w-24 bg-[#EBDCD5] rounded-lg" />
+                <div className="h-6 w-3/4 bg-[#EBDCD5] rounded-lg" />
+                <div className="h-10 w-full bg-[#EBDCD5]/70 rounded-lg" />
+                <div className="pt-4 border-t border-[#EBDCD5]/70 flex justify-between">
+                  <div className="h-5 w-24 bg-[#EBDCD5] rounded-lg" />
+                  <div className="h-7 w-20 bg-[#EBDCD5] rounded-lg" />
+                </div>
+                <div className="h-11 w-full bg-[#EBDCD5] rounded-xl" />
+              </div>
+            ))}
+          </div>
+        ) : services.length === 0 ? (
+          <div className="max-w-lg mx-auto text-center bg-[#FAF6F4] border border-[#EBDCD5] rounded-3xl p-8 space-y-4">
+            <AlertCircle className="w-8 h-8 text-[#B87F6C] mx-auto" />
+            <h3 className="font-serif text-xl font-bold text-stone-900">
+              Carregando menu de serviços...
+            </h3>
+            <p className="text-sm text-stone-600 leading-relaxed">
+              {loadError || 'Nosso servidor está iniciando. Aguarde alguns segundos e clique abaixo para recarregar, ou fale direto no WhatsApp.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              {onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#B87F6C] hover:bg-[#A06654] text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Recarregar serviços</span>
+                </button>
+              )}
+              <a
+                href="https://wa.me/5551995037223?text=Ol%C3%A1%20Let%C3%ADcia!%20Gostaria%20de%20agendar%20um%20hor%C3%A1rio."
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm transition-colors"
+              >
+                <span>Agendar pelo WhatsApp</span>
+              </a>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {services.map((service) => {
             const badge = getBadge(service.name);
@@ -92,6 +141,7 @@ export function ServicesSection({ services, onSelectService }) {
             );
           })}
         </div>
+        )}
 
         {/* Combo / Extra note banner */}
         <div className="mt-12 bg-gradient-to-r from-[#F5ECE8] to-[#FAF6F4] p-6 rounded-2xl border border-[#DDBFB2] flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">

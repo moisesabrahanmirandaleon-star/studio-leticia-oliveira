@@ -54,7 +54,7 @@ import { urlBase64ToUint8Array } from '../../utils/pushUtils';
 import { resolveImageUrl, BONUS_PRESETS } from '../../services/imageUtils';
 
 export function AdminPanel({ isOpen, onClose, onRefreshServices }) {
-  const { user, token, isAuthenticated, login, logout } = useAuth();
+  const { user, token, isAuthenticated, connectionWarning, retryVerification, login, logout } = useAuth();
 
   // Estados de login
   const [email, setEmail] = useState('');
@@ -468,79 +468,123 @@ export function AdminPanel({ isOpen, onClose, onRefreshServices }) {
     }
   }, [isAuthenticated, token, selectedDateFilter, stylistId]);
 
-  // 1. Canal em tempo real instantâneo (Server-Sent Events)
+  // 1. Canal em tempo real instantâneo (Server-Sent Events) com reconexão automática resiliente
   useEffect(() => {
     if (!isAuthenticated || !token) return;
 
     let eventSource = null;
-    try {
-      const streamUrl = api.getAppointmentStreamUrl(token);
-      eventSource = new EventSource(streamUrl);
+    let reconnectTimer = null;
+    let retryDelay = 5000;
+    let isDisposed = false;
 
-      eventSource.onmessage = async (event) => {
-        try {
-          const payload = JSON.parse(event.data);
-          if (payload.type === 'NEW_APPOINTMENT' && payload.appointment) {
-            const app = payload.appointment;
-            const cleanDt = app.date ? String(app.date).split('T')[0].split('-').reverse().join('/') : '';
+    const connectSSE = () => {
+      if (isDisposed || document.visibilityState === 'hidden' || navigator.onLine === false) {
+        return;
+      }
 
-            // Tocar aviso sonoro
-            if (soundNotificationsEnabled) {
-              playNotificationChime();
-            }
-
-            // Notificação Nativa (Vibra celular + push no Android/PC)
-            await dispatchNativeNotification(`✨ Novo Agendamento: ${app.clientName}`, {
-              body: `${app.service?.name || 'Procedimento'} em ${cleanDt} às ${app.startTime}`,
-              tag: `app-${app.id}`
-            });
-
-            // Adicionar ao topo da fila de notificações
-            const newItem = {
-              id: app.id,
-              title: 'Novo Agendamento Confirmado',
-              clientName: app.clientName,
-              phone: app.clientPhone,
-              details: `${app.service?.name || 'Procedimento'} • ${cleanDt} às ${app.startTime}`,
-              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              isNew: true
-            };
-            setLiveNotifications(prev => [newItem, ...prev.filter(x => x.id !== app.id)].slice(0, 30));
-            setUnreadNotificationsCount(prev => prev + 1);
-
-            // Toast flutuante na tela
-            setActiveToastNotification({
-              id: app.id,
-              clientName: app.clientName,
-              serviceName: app.service?.name || 'Procedimento',
-              date: cleanDt,
-              startTime: app.startTime,
-              clientPhone: app.clientPhone
-            });
-
-            // Recarregar lista para atualizar tabela e métricas
-            loadAppointments(true);
-          } else if (payload.type === 'NEW_BONUS' && payload.application) {
-            const b = payload.application;
-            if (soundNotificationsEnabled) {
-              playNotificationChime();
-            }
-            await dispatchNativeNotification(`🎁 Novo Bônus Solicitado: ${b.clientName}`, {
-              body: `Campanha: ${b.campaign?.title || 'Bônus'} (${formatPhoneDisplay(b.clientPhone)})`,
-              tag: `bonus-${b.id}`
-            });
-            loadBonusData(true);
-          }
-        } catch (e) {}
-      };
-
-      eventSource.onerror = () => {
+      try {
         eventSource?.close();
-      };
-    } catch (e) {}
+        const streamUrl = api.getAppointmentStreamUrl(token);
+        eventSource = new EventSource(streamUrl);
+
+        eventSource.onopen = () => {
+          retryDelay = 5000;
+        };
+
+        eventSource.onmessage = async (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            if (payload.type === 'CONNECTED' && payload.mode === 'serverless') {
+              // Backend serverless: usa polling de 12s + Push nativo sem manter SSE aberto
+              isDisposed = true;
+              clearTimeout(reconnectTimer);
+              eventSource?.close();
+              eventSource = null;
+              return;
+            }
+            if (payload.type === 'NEW_APPOINTMENT' && payload.appointment) {
+              const app = payload.appointment;
+              const cleanDt = app.date ? String(app.date).split('T')[0].split('-').reverse().join('/') : '';
+
+              // Tocar aviso sonoro
+              if (soundNotificationsEnabled) {
+                playNotificationChime();
+              }
+
+              // Notificação Nativa (Vibra celular + push no Android/PC)
+              await dispatchNativeNotification(`✨ Novo Agendamento: ${app.clientName}`, {
+                body: `${app.service?.name || 'Procedimento'} em ${cleanDt} às ${app.startTime}`,
+                tag: `app-${app.id}`
+              });
+
+              // Adicionar ao topo da fila de notificações
+              const newItem = {
+                id: app.id,
+                title: 'Novo Agendamento Confirmado',
+                clientName: app.clientName,
+                phone: app.clientPhone,
+                details: `${app.service?.name || 'Procedimento'} • ${cleanDt} às ${app.startTime}`,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                isNew: true
+              };
+              setLiveNotifications(prev => [newItem, ...prev.filter(x => x.id !== app.id)].slice(0, 30));
+              setUnreadNotificationsCount(prev => prev + 1);
+
+              // Toast flutuante na tela
+              setActiveToastNotification({
+                id: app.id,
+                clientName: app.clientName,
+                serviceName: app.service?.name || 'Procedimento',
+                date: cleanDt,
+                startTime: app.startTime,
+                clientPhone: app.clientPhone
+              });
+
+              // Recarregar lista para atualizar tabela e métricas
+              loadAppointments(true);
+            } else if (payload.type === 'NEW_BONUS' && payload.application) {
+              const b = payload.application;
+              if (soundNotificationsEnabled) {
+                playNotificationChime();
+              }
+              await dispatchNativeNotification(`🎁 Novo Bônus Solicitado: ${b.clientName}`, {
+                body: `Campanha: ${b.campaign?.title || 'Bônus'} (${formatPhoneDisplay(b.clientPhone)})`,
+                tag: `bonus-${b.id}`
+              });
+              loadBonusData(true);
+            }
+          } catch (e) {}
+        };
+
+        eventSource.onerror = () => {
+          eventSource?.close();
+          eventSource = null;
+          if (!isDisposed) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connectSSE, retryDelay);
+            retryDelay = Math.min(retryDelay * 2, 30000);
+          }
+        };
+      } catch (e) {}
+    };
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false && !eventSource) {
+        retryDelay = 5000;
+        connectSSE();
+      }
+    };
+
+    connectSSE();
+    window.addEventListener('online', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
 
     return () => {
+      isDisposed = true;
+      clearTimeout(reconnectTimer);
       eventSource?.close();
+      window.removeEventListener('online', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
   }, [isAuthenticated, token, soundNotificationsEnabled]);
 
@@ -572,7 +616,11 @@ export function AdminPanel({ isOpen, onClose, onRefreshServices }) {
     try {
       const filters = {};
       if (selectedDateFilter) filters.date = selectedDateFilter;
-      const data = await api.getAppointments(filters, token);
+      const data = await api.getAppointments(
+        filters,
+        token,
+        isBackgroundPoll ? { retries: 0, timeoutMs: 10000 } : {}
+      );
 
       if (Array.isArray(data)) {
         // Detectar agendamentos recém-chegados comparando com o Set de conhecidos
@@ -713,9 +761,10 @@ export function AdminPanel({ isOpen, onClose, onRefreshServices }) {
     if (!token) return;
     if (!isBackgroundPoll) setLoadingBonus(true);
     try {
+      const pollOpts = isBackgroundPoll ? { retries: 0, timeoutMs: 10000 } : {};
       const [camps, apps] = await Promise.all([
-        api.getAdminBonusCampaigns(token),
-        api.getBonusApplications({}, token)
+        api.getAdminBonusCampaigns(token, pollOpts),
+        api.getBonusApplications({}, token, pollOpts)
       ]);
       setBonusCampaigns(camps || []);
 
@@ -1602,6 +1651,34 @@ export function AdminPanel({ isOpen, onClose, onRefreshServices }) {
           </div>
         </div>
       </header>
+
+      {/* Banner não destrutivo de instabilidade/reconexão do servidor */}
+      {connectionWarning && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>{connectionWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await retryVerification();
+                if (ok) {
+                  loadAppointments();
+                  loadServices();
+                  loadMonthSchedule();
+                  loadBonusData();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-200/80 hover:bg-amber-300 text-amber-950 font-bold transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reconectar agora</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast Banner Flutuante de Novo Agendamento Recebido em Tempo Real */}
       {activeToastNotification && (

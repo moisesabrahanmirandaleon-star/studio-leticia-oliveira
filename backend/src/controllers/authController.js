@@ -1,19 +1,19 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import prisma from '../config/prisma.js';
+import prisma, { isDatabaseConnectionError } from '../config/prisma.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'studio_beleza_super_secret_jwt_key_2026';
 
 export async function login(req, res) {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
     if (!email || !password) {
       return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
     }
 
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase().trim() },
+      where: { email: String(email).toLowerCase().trim() },
       include: { stylist: true }
     });
 
@@ -44,6 +44,11 @@ export async function login(req, res) {
     });
   } catch (error) {
     console.error('Erro no login:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        error: 'Banco de dados temporariamente indisponível. Aguarde alguns segundos e tente novamente.'
+      });
+    }
     return res.status(500).json({ error: 'Erro interno ao realizar login.' });
   }
 }

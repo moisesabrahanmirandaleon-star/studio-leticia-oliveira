@@ -1,5 +1,5 @@
 // Service Worker para PWA do Studio Letícia Oliveira
-const CACHE_NAME = 'studio-leticia-v4';
+const CACHE_NAME = 'studio-leticia-v5';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
