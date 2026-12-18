@@ -75,6 +75,19 @@ async function executeAgainstBase(baseUrl, endpoint, fetchOptions, timeoutMs) {
     });
   }
 
+  const contentType = response.headers.get('content-type') || '';
+
+  // Se uma rota /api cair no fallback SPA (HTML) ou página de erro HTML de proxy, trata como API indisponível
+  if (contentType.includes('text/html')) {
+    throw new ApiError(
+      'O servidor está temporariamente indisponível ou atualizando. Aguarde alguns instantes e tente novamente.',
+      {
+        status: response.ok ? 503 : response.status,
+        isUnavailable: true
+      }
+    );
+  }
+
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {

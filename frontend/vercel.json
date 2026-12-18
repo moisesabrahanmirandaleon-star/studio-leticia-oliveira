@@ -1,7 +1,19 @@
 {
+  "installCommand": "npm install --include=dev && npm --prefix ../backend install",
+  "buildCommand": "npm --prefix ../backend run db:generate && npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "../backend/node_modules/.prisma/client/**"
+    }
+  },
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/(.*)",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/((?!api(?:/|$)).*)",
       "destination": "/index.html"
     }
   ]
